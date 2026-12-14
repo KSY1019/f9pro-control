@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="zh-HK"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>F9 Pro · 散熱控制</title>
+<style>
+:root{color-scheme:dark;--ice:#80eddb;--line:#304047;--dim:#acbec6;--heat:#ffb178;font:16px/1.55 system-ui,"Microsoft JhengHei",sans-serif;color:#edf5f7;background:#0b1217;font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body{max-width:980px;margin:auto;padding:20px clamp(14px,4vw,38px) 44px}
+header,.row,nav,.stats,.buttons{display:flex;align-items:center;gap:8px}header,.row,.stats{justify-content:space-between}
+header{flex-wrap:wrap}h1,h2,p{margin:0}h1{font-size:24px;letter-spacing:-.5px}h2{font-size:18px;margin-bottom:14px}
+small,p,label,.stats,footer{color:var(--dim);font-size:14px}p{margin:10px 0}small{letter-spacing:1px}b,output{color:var(--ice)}button,input,select{font:inherit;accent-color:var(--ice)}
+button,select,input[type=number],input[type=password]{color:inherit;background:#213039;border:1px solid #41545d;border-radius:9px;min-height:44px;padding:7px 13px}
+button{font-weight:600;cursor:pointer}button:disabled{opacity:.48;cursor:default}
+button.primary{background:var(--ice);color:#062a29;border-color:transparent}
+button[aria-pressed=true]{color:var(--ice);border-color:var(--ice);background:#123936}
+button:focus-visible,input:focus-visible{outline:3px solid var(--heat)}.buttons>*{flex:1}
+section{background:#131f26;border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}
+.grid{display:grid;grid-template-columns:1fr 1.08fr;gap:14px;align-items:start}
+.stats{margin:12px 0;flex-wrap:wrap}.stats strong{display:block;color:white;font-size:24px;font-weight:550}.stats div:first-child strong{color:var(--ice)}.stats div:nth-child(2) strong,.warm,#message{color:var(--heat)}
+#live{border-top:1px solid var(--line);padding-top:12px;font-size:15px}#message{min-height:24px}input[type=range]{width:100%;height:32px;margin:3px 0 8px}
+input[type=number]{min-width:0;width:100%;text-align:center;padding:4px}#points{display:grid;grid-template-columns:34px repeat(4,1fr);gap:7px;align-items:center;margin-bottom:15px;color:var(--dim)}
+svg{width:100%;display:block;margin:0 auto 12px}summary{cursor:pointer;color:var(--dim);padding:8px 0}hr{border:none;border-top:1px solid var(--line);margin:16px 0}
+.full{width:100%}footer{font-size:13px}#badge{font-weight:600;color:var(--ice)}#pair{overflow-wrap:anywhere}
+@media(max-width:760px){.grid{display:block}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.stats strong{font-size:21px}section{padding:15px}header button{font-size:14px;padding:7px 10px}nav{flex-wrap:wrap}}
+@media(max-width:355px){.stats{grid-template-columns:1fr 1fr}button{padding:7px}}
+</style>
+<header><div><small id="role">BLE / 直連</small><h1>F9 Pro <span id="badge"></span></h1></div>
+<nav><button id="demo">試用模擬</button><button class="primary" id="connect">連接藍牙</button></nav></header>
+<div id="pair"></div>
+<p role="status" id="message"></p>
+<section>
+<div class="row"><b id="source">未連線</b><button data-op="read">重新讀取</button></div>
+<div class="stats"><div>冷面 °C<strong id="cold">—</strong></div><div>熱端 °C<strong id="hot">—</strong></div><div>轉速 RPM<strong id="rpm">—</strong></div><div>製冷 W<strong id="watts">—</strong></div><div>電源 V<strong id="volts">—</strong></div></div>
+<div id="live">等待裝置回報</div></section>
+<div class="grid"><div>
+<section><h2>製冷模式</h2>
+<label class="row" for="target">AI 目標溫度 <output id="tv"></output></label>
+<input type="range" id="target" min="1" max="20" value="20">
+<button class="full" data-op="ai">套用 AI 溫控</button><hr>
+<label class="row" for="fan">固定風量 <output id="fv"></output></label>
+<input type="range" id="fan" min="14" max="90" value="45">
+<div class="buttons"><button data-op="fan">套用風量</button><button data-op="max" data-n="2">MAX</button></div>
+<p>切換模式會退出曲線。低溫有結露風險，MAX 只宜短時間使用。</p></section>
+<section><h2>無線充電</h2>
+<div class="buttons"><button data-op="coil" data-n="1">開啟</button><button data-op="coil" data-n="0">關閉</button></div>
+<p>只提供開關。上面嘅瓦數係製冷功率。</p><hr><h2>燈光</h2>
+<div class="buttons"><button data-op="led" data-n="2">流光</button><button data-op="led" data-n="1">呼吸</button><button data-op="led" data-n="0">關閉</button></div>
+</section></div>
+<section><div class="row"><h2>熱端溫度 → 風量</h2><small>曲線預覽</small></div>
+<svg viewBox="0 0 340 154" id="plot" role="img" aria-label="熱端溫度與風量曲線"></svg>
+<div id="points"></div>
+<label for="floor" class="row">冷面退出界線 <output id="cv"></output></label>
+<input type="range" id="floor" min="1" max="20" value="15">
+<p id="prediction"></p>
+<div class="buttons"><button class="primary" data-op="curve">套用曲線</button><button data-op="ai" data-n="20">返回 AI 20°C</button></div>
+<p id="running"></p>
+<details open><summary>曲線點樣運作</summary><p>用自訂風量模式，按熱端讀數調風量。冷面跌至界線或熱端高過最後一點 5°C，就嘗試切回 AI 20°C。界線唔係恆溫設定，亦唔保證防結露。</p>
+<p>請保持控制頁喺前景。鎖屏、斷線或關頁可能保留最後風量。離開前請撳「返回 AI 20°C」同核對回報。</p></details></section>
+</div><footer>非官方工具 · 每次連接只查詢狀態，撳套用先會改動。曲線數值係試用起點，未經實機校準。</footer>
+<script>
+'use strict';
+const Modes = ['AI 溫控','自訂風量','MAX'];
+const range = (n,a,b) => Number.isInteger(n) && n>=a && n<=b;
+const proName = n => /^(?:IRON SHARK-)?F9PRO$/i.test(String(n).trim());
+const validCurve = p => Array.isArray(p) && p.length===4 &&
+  p.every((pair,i)=> Array.isArray(pair) && pair.length===2 &&
+    range(pair[0],20,75) && range(pair[1],14,90) &&
+    (!i || pair[0]>p[i-1][0] && pair[1]>=p[i-1][1]));
+function allowed(a){
+  if(!a || !Array.isArray(a)) return false;
+  const [op,n,p]=a;
+  if(op==='curve') return a.length===3 && range(n,1,20) && validCurve(p);
+  if(op==='read') return a.length===1;
+  if(a.length!==2) return false;
+  switch(op){
+    case 'ai': return range(n,1,20);
+    case 'fan': return range(n,14,90);
+    case 'coil': return range(n,0,1);
+    case 'led': return range(n,0,2);
+    case 'max': return n===2;
+    default: return false;
+  }
+}
+const sum8 = bytes=>bytes.reduce((n,x)=>(n+x)&255,0);
+function frame(cmd,...payload){
+  const body=[1,2,cmd,payload.length,...payload];
+  return Uint8Array.of(241,...body,sum8(body));
+}
+const fanByte = n=>Math.max(36,Math.min(230,Math.round(n*2.55+1e-8)));
+function decoder(){
+  let buf=[];
+  return view=>{
+    buf.push(...new Uint8Array(view.buffer,view.byteOffset,view.byteLength));
+    const packets=[];
+    while(buf.length>=6){
+      const type=buf[3], size=buf[4], len=6+size;
+      if(buf[0]!==241 || size>64){buf.shift();continue}
+      if(buf.length<len)break;
+      if(sum8(buf.slice(1,len-1))!==buf[len-1]){buf.shift();continue}
+      const b=buf.splice(0,len).slice(5,-1);
+      let data;
+      if(type===129 && size>=16) data={
+        cold:b[0]<<24>>24, hot:b[1]<<24>>24, volts:+((b[4]+256*b[5])/1000).toFixed(1),
+        mode:b[7],coil:b[8],rpm:b[11]+256*b[12],target:b[14],watts:b[15]
+      };
+      if(type===134 && size>=18) data={mode:b[0],target:b[1],coil:b[2],led:b[3],
+        colors:b.slice(4,16),brightness:b[16],speed:b[17]};
+      if(type===136 && size) data={fan:Math.round(b[0]*100/255)};
+      if(type===138 && size>=2) data={version:'V'+b.slice(0,b[3]?4:b[2]?3:2).join('.')};
+      if(data)packets.push({type,data});
+    }
+    return packets;
+  };
+}
+function interpolate(points,t){
+  if(t<=points[0][0])return points[0][1];
+  for(let i=1;i<points.length;i++){
+    const [x,y]=points[i-1], [u,v]=points[i];
+    if(t<=u)return Math.round(y+(t-x)*(v-y)/(u-x));
+  }
+  return points[points.length-1][1];
+}
+// Rise promptly, slow down only after sustained cooling. Times in milliseconds.
+function nextStep(c,d,now){
+  if(d.mode!==1)return ['cancel'];
+  if(d.cold<=c.floor || d.hot>=c.points[3][0]+5)return ['ai',20];
+  c.mean=c.mean===undefined?d.hot:c.mean*0.75+d.hot*0.25;
+  const error=interpolate(c.points,Math.max(c.mean,d.hot))-d.fan;
+  if(error > -4)c.low=null;
+  else if(c.low==null)c.low=now;
+  if(now-c.last<5000 || Math.abs(error)<4)return;
+  if(error<0 && now-c.low<15000)return;
+  return ['fan',d.fan+Math.max(-5,Math.min(12,error))];
+}
+if(typeof module!=='undefined')module.exports={decoder,frame,nextStep,allowed,fanByte,interpolate,proName};
+
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const uuid=id=>'0000'+id+'-0000-1000-8000-00805f9b34fb';
+let active=null;
+let message='先斷開其他控制端，再選擇自己嘅 F9 Pro。';
+function state(){
+  const s=active;
+  return {connected:!!s, busy:!!s?.busy, data:s?.d||{}, message,
+    fresh:!!s && Date.now()-s.time<6500, demo:!!s?.demo, curve:s?.curve||null};
+}
+function closeSession(s,msg){
+  if(s!==active)return;
+  active=null;
+  s.curve=null;
+  message=msg;
+  clearInterval(s.clock);
+  s.notify?.removeEventListener('characteristicvaluechanged',s.onData);
+  s.device?.removeEventListener('gattserverdisconnected',s.drop);
+  if(s.device?.gatt.connected)s.device.gatt.disconnect();
+}
+function receive(s,packet){
+  if(active!==s)return;
+  const {type,data}=packet;
+  if(type===129){
+    if(!range(data.cold,-40,85)||!range(data.hot,-10,110)||!range(data.mode,0,2)){
+      s.time=0;
+      return;
+    }
+    s.time=Date.now();
+  }
+  Object.assign(s.d,data);
+  s.count[type]=(s.count[type]||0)+1;
+}
+async function connect(){
+  if(active)return;
+  if(!navigator.bluetooth?.requestDevice){
+    message='呢個環境未提供網頁藍牙。請用 Bluefy 開 HTTPS 網址，或用電腦 Edge。';return;
+  }
+  const s=active={busy:true,time:0,d:{},count:{}};
+  message='揀選 F9 Pro 中…';
+  try{
+    const device=await navigator.bluetooth.requestDevice({
+      filters:[{name:'IRON SHARK-F9Pro'},{name:'F9Pro'},{name:'F9pro'},{services:[uuid('ffe0')]},{services:[uuid('fff0')]}],
+      optionalServices:[uuid('fff0')]
+    });
+    if(s!==active)return;
+    if(!proName(device.name))throw Error('裝置名稱唔符合 F9 Pro，已取消。');
+    s.device=device;
+    s.drop=()=>closeSession(s,'連線中斷。裝置可能保留最後設定，請重新連線核對。');
+    device.addEventListener('gattserverdisconnected',s.drop);
+    const timeout=setTimeout(()=>closeSession(s,'連接逾時，請檢查有冇其他控制端連線。'),18000);
+    try{
+      message='讀取藍牙服務…';
+      const server=await device.gatt.connect();
+      if(active!==s){if(active?.device!==device)server.disconnect();return}
+      const service=await server.getPrimaryService(uuid('fff0'));
+      s.notify=await service.getCharacteristic(uuid('fff1'));
+      s.rx=await service.getCharacteristic(uuid('fff2'));
+      if(active!==s)return;
+      const parse=decoder();
+      s.onData=e=>parse(e.target.value).forEach(p=>receive(s,p));
+      s.notify.addEventListener('characteristicvaluechanged',s.onData);
+      await s.notify.startNotifications();
+      if(active!==s)return;
+      s.busy=false;
+      await act(['read']);
+    }finally{clearTimeout(timeout)}
+  }catch(e){closeSession(s,e.name==='NotFoundError'?'未選擇裝置。':e.message)}
+}
+async function write(s,cmd,...args){
+  const bytes=frame(cmd,...args);
+  if(s.demo)return;
+  for(let i=0;i<bytes.length;i+=20){
+    if(active!==s||!s.device.gatt.connected)throw Error('藍牙已斷線');
+    const rx=s.rx, slice=bytes.slice(i,i+20);
+    if(rx.properties?.write && rx.writeValueWithResponse)await rx.writeValueWithResponse(slice);
+    else if(rx.properties?.writeWithoutResponse && rx.writeValueWithoutResponse)await rx.writeValueWithoutResponse(slice);
+    else await rx.writeValue(slice);
+    await wait(i+20<bytes.length?20:130);
+  }
+}
+async function read(s,id){
+  if(s.demo)return;
+  const before=s.count[id+128]||0;
+  await write(s,id);
+  for(let i=0;i<30 && active===s;i++){
+    if(s.count[id+128]>before)return;
+    await wait(60);
+  }
+  throw Error('裝置未回覆查詢 '+id);
+}
+async function setValue(s,cmd,args,expect){
+  if(s.demo)Object.assign(s.d,expect);
+  else{
+    await write(s,cmd,...args);
+    await read(s,cmd===8?8:6);
+    if(Object.keys(expect).some(k=>s.d[k]!==expect[k]))throw Error('回報值與設定唔一致');
+  }
+}
+async function act(a,automatic=false){
+  const s=active;
+  if(!s || s.busy || !allowed(a))return false;
+  const [op,n,p]=a, d=s.d;
+  let restoreOnFailure=!!s.curve;
+  s.busy=true;
+  const timer=setTimeout(()=>closeSession(s,'通訊逾時。最後設定未確認，請重新連線。'),12500);
+  try{
+    if(op==='read'){
+      for(const id of [6,8,10])await read(s,id);
+      message='已讀取裝置設定。';return true;
+    }
+    if(!state().fresh || !s.count[134] || !range(d.target,1,20))throw Error('請先取得最新設定及溫度');
+    if(op==='curve' && (d.cold<=n || d.hot>=p[3][0]+5))throw Error('目前讀數已達退出界線');
+    if(['ai','fan','curve','max'].includes(op) && !automatic)s.curve=null;
+    if(op==='ai')await setValue(s,3,[0,n],{mode:0,target:n});
+    if(op==='max')await setValue(s,3,[2,d.target],{mode:2});
+    if(op==='coil')await setValue(s,4,[n],{coil:n});
+    if(op==='led')await setValue(s,5,[n,d.brightness,d.speed,...d.colors],{led:n});
+    if(op==='fan'||op==='curve'){
+      if(op==='curve')restoreOnFailure=true;
+      if(d.mode!==1)await setValue(s,3,[1,d.target],{mode:1});
+      if(active!==s||!state().fresh || d.mode!==1)throw Error('未能確認自訂風量模式');
+      if(op==='curve' && (d.cold<=n || d.hot>=p[3][0]+5))throw Error('已到達退出界線');
+      const fan=op==='curve'?interpolate(p,d.hot):n;
+      await setValue(s,8,[fanByte(fan)],{fan});
+      if(op==='curve'){
+        if(globalThis.document?.hidden)throw Error('控制頁已轉到背景');
+        s.curve={floor:n,points:p,last:Date.now()};
+      }
+      if(automatic && s.curve)s.curve.last=Date.now();
+    }
+    if(active!==s)return false;
+    message=s.demo?'模擬已更新，冇發送藍牙指令。':'裝置已回報設定。';
+    return true;
+  }catch(e){
+    if(s===active){
+      s.curve=null;
+      message=e.message+'。操作未確認，請重讀或用機身切回 AI。';
+      if(restoreOnFailure && op!=='ai' && d.mode===1 && s.count[134]){
+        try{
+          await setValue(s,3,[0,20],{mode:0,target:20});
+          if(active===s)message=e.message+'。曲線已停，已確認返回 AI 20°C。';
+        }catch{if(active===s)message='未能確認返回 AI，請用機身檢查模式。'}
+      }
+    }
+    return false;
+  }finally{clearTimeout(timer);s.busy=false}
+}
+async function stopCurve(reason){
+  const s=active;
+  if(!s?.curve)return;
+  s.curve=null;
+  for(let i=0;i<25 && s.busy;i++)await wait(100);
+  if(active!==s)return;
+  if(!s.busy && s.d.mode===1 && s.count[134]){
+    s.busy=true;
+    const timer=setTimeout(()=>closeSession(s,'未能確認退出，請用機身切回 AI。'),5000);
+    try{
+      await setValue(s,3,[0,20],{mode:0,target:20});
+      message=reason+'，已確認 AI 20°C。';
+    }catch{message=reason+'，未能確認 AI，請檢查機身。'}
+    finally{clearTimeout(timer);s.busy=false}
+  }else message=reason+'，請檢查機身模式。';
+}
+function tick(){
+  const s=active;
+  if(!s?.curve || s.busy)return;
+  if(!state().fresh)return stopCurve('讀數過期');
+  const next=nextStep(s.curve,s.d,Date.now());
+  if(!next)return;
+  if(next[0]==='cancel'){s.curve=null;message='偵測到模式改動，曲線已停。';return}
+  if(next[0]==='ai')return stopCurve('到達溫度界線');
+  return act(next,true);
+}
+function demo(){
+  if(active)return;
+  const s=active={d:{mode:0,fan:40,cold:18,hot:40,rpm:2100,target:18,watts:8,volts:20,coil:0,led:0,colors:Array(12).fill(0)},demo:true,count:{134:1},time:Date.now()};
+  message='模擬數據，冇連接實機。';
+  s.clock=setInterval(()=>{s.time=Date.now();s.d.rpm=s.d.fan*50},1000);
+}
+
+const remote=false;
+
+const el=id=>document.getElementById(id);
+const inputs=[[],[]];
+const defaults=[[30,40,50,60],[35,50,70,90]];
+for(let row=0;row<2;row++){
+  el('points').append(row?'%':'°C');
+  defaults[row].forEach((x,i)=>{
+    const input=document.createElement('input');
+    input.type='number';input.inputMode='numeric';input.min=row?14:20;input.max=row?90:75;
+    input.setAttribute('aria-label','第'+(i+1)+'點'+(row?'風量百分比':'熱端溫度'));
+    input.value=x;el('points').append(input);inputs[row].push(input);
+  });
+}
+const points=()=>inputs[0].map((e,i)=>[e.valueAsNumber,inputs[1][i].valueAsNumber]);
+let lastPlot='';
+function draw(p,hot){
+  const valid=validCurve(p), key=JSON.stringify([p,hot]);
+  if(lastPlot===key)return;
+  lastPlot=key;
+  const X=t=>32+(t-20)*5.25,Y=f=>135-f*1.25;
+  let svg='<g fill="#acbec6" font-size="11">';
+  for(const f of [20,40,60,80])svg+='<path stroke="#35464e" d="M32 '+Y(f)+' h292"/><text y="'+(Y(f)+4)+'">'+f+'%</text>';
+  for(const t of [20,30,40,50,60,70])svg+='<text x="'+(X(t)-7)+'" y="148">'+t+'°</text>';
+  if(valid){
+    const line=[[20,p[0][1]],...p,[75,p[3][1]]].map(([t,f])=>X(t)+','+Y(f)).join(' ');
+    svg+='<polyline fill="none" stroke="#80eddb" stroke-width="3" points="'+line+'"/>';
+    for(const [t,f] of p)svg+='<circle cx="'+X(t)+'" cy="'+Y(f)+'" r="4" fill="#80eddb"/>';
+    if(range(hot,20,75))svg+='<circle cx="'+X(hot)+'" cy="'+Y(interpolate(p,hot))+'" r="6" fill="#ffb178" stroke="#10181e"/>';
+  }
+  el('plot').innerHTML=svg+'</g>';
+}
+function render(){
+  const s=state(),d=s.data,p=points(),valid=validCurve(p);
+  const ready=s.connected && s.fresh && !s.busy;
+  el('message').textContent=s.message;
+  el('demo').hidden=s.connected || remote;
+  el('connect').hidden=remote;
+  el('connect').textContent=s.connected?s.demo?'退出模擬':'斷開連線':'連接藍牙';
+  el('badge').textContent=s.demo?'模擬':'';
+  el('source').textContent=!s.connected?'未連線':(s.demo?'模擬':d.version||'F9 Pro')+(s.busy?' · 通訊中':s.fresh?' · 更新中':' · 未有最新讀數');
+  for(const key of ['cold','hot','rpm','watts','volts'])el(key).textContent=s.fresh?d[key]??'—':'—';
+  el('live').textContent=s.fresh?[Modes[d.mode]||'未知模式',d.mode===0?'目標 '+d.target+'°C':d.mode===1?'風量 '+(d.fan??'—')+'%':'',d.coil===1?'無線充電開啟':d.coil===0?'無線充電關閉':'',s.curve?'曲線運行中':''].filter(Boolean).join('　'):'等待裝置回報';
+  el('tv').value=el('target').value+'°C';
+  el('fv').value=el('fan').value+'%';
+  el('cv').value=el('floor').value+'°C';
+  draw(p,s.fresh?d.hot:null);
+  el('prediction').textContent=!valid?'請按次序輸入遞增溫度（20–75°C）同持平或遞增風量（14–90%）。':
+    '熱端到 '+(p[3][0]+5)+'°C 退出。'+(s.fresh?'目前曲線預覽 '+interpolate(p,d.hot)+'%。':'');
+  el('running').textContent=s.curve?'運行中 · 冷面界線 '+s.curve.floor+'°C · '+s.curve.points.map(x=>x.join('°/')+'%').join('、'):'未啟用曲線';
+  document.querySelectorAll('[data-op]').forEach(btn=>{
+    const op=btn.dataset.op;
+    btn.disabled=op==='read'?!s.connected||s.busy:!ready||op==='curve'&&!valid;
+    if(['coil','led'].includes(op))btn.setAttribute('aria-pressed',String(s.fresh&&d[op]===Number(btn.dataset.n)));
+  });
+}
+document.querySelectorAll('[data-op]').forEach(btn=>btn.onclick=async()=>{
+  const op=btn.dataset.op;
+  if(op==='max'&&!confirm('MAX 會加強製冷，長開可能影響壽命。要切換嗎？'))return;
+  if(op==='curve'&&!confirm('會轉到自訂風量，AI 恆溫會停用。請保持控制端喺前景，離開前切回 AI。要啟用嗎？'))return;
+  const a=op==='read'?[op]:op==='curve'?[op,+el('floor').value,points()]:
+    [op,Number(btn.dataset.n??el(op==='ai'?'target':'fan').value)];
+  if(allowed(a))await act(a);
+  render();
+});
+if(!remote){
+  el('demo').onclick=()=>{demo();render()};
+  el('connect').onclick=async()=>{
+    if(active){
+      const s=active;
+      if(s.curve){await stopCurve('退出曲線');render();return}
+      closeSession(s,'已離線。斷線唔會重設裝置設定。');
+    }else await connect();
+    render();
+  };
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCurve('控制頁轉到背景')});
+  window.addEventListener('pagehide',()=>{if(active)closeSession(active,'已離線')});
+  setInterval(tick,500);
+}
+document.addEventListener('input',render);
+render();setInterval(render,500);
+
+</script></html>
