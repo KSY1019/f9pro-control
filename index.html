@@ -44,8 +44,7 @@ svg{width:100%;display:block;margin:0 auto 12px}summary{cursor:pointer;color:var
 <p>切換模式會退出曲線。低溫有結露風險，MAX 只宜短時間使用。</p></section>
 <section><h2>無線充電</h2>
 <div class="buttons"><button data-op="coil" data-n="1">開啟</button><button data-op="coil" data-n="0">關閉</button></div>
-<p>只提供開關。上面嘅瓦數係製冷功率。</p><hr><h2>燈光</h2>
-<div class="buttons"><button data-op="led" data-n="2">流光</button><button data-op="led" data-n="1">呼吸</button><button data-op="led" data-n="0">關閉</button></div>
+<p>只提供開關。上面嘅瓦數係製冷功率。</p>
 </section></div>
 <section><div class="row"><h2>熱端溫度 → 風量</h2><small>曲線預覽</small></div>
 <svg viewBox="0 0 340 154" id="plot" role="img" aria-label="熱端溫度與風量曲線"></svg>
@@ -54,10 +53,12 @@ svg{width:100%;display:block;margin:0 auto 12px}summary{cursor:pointer;color:var
 <input type="range" id="floor" min="1" max="20" value="15">
 <p id="prediction"></p>
 <div class="buttons"><button class="primary" data-op="curve">套用曲線</button><button data-op="ai" data-n="20">返回 AI 20°C</button></div>
-<p id="running"></p>
+<div id="confirmCurve" hidden><p class="warm">自訂風量會取代 AI 恆溫。冷面太凍時會先用 AI 20°C 等回暖，再自動套用。請保持控制頁喺前景。</p>
+<div class="buttons"><button id="acceptCurve" class="primary">確認啟用</button><button id="cancelCurve">取消</button></div></div>
+<p id="running" role="status" class="warm"></p>
 <details open><summary>曲線點樣運作</summary><p>用自訂風量模式，按熱端讀數調風量。冷面跌至界線或熱端高過最後一點 5°C，就嘗試切回 AI 20°C。界線唔係恆溫設定，亦唔保證防結露。</p>
 <p>請保持控制頁喺前景。鎖屏、斷線或關頁可能保留最後風量。離開前請撳「返回 AI 20°C」同核對回報。</p></details></section>
-</div><footer>非官方工具 · 每次連接只查詢狀態，撳套用先會改動。曲線數值係試用起點，未經實機校準。</footer>
+</div><footer>非官方工具 · 連線或重新讀取時，偵測到燈效開啟會自動關燈。曲線數值係試用起點，未經實機校準。</footer>
 <script>
 'use strict';
 const Modes = ['AI 溫控','自訂風量','MAX'];
@@ -77,7 +78,6 @@ function allowed(a){
     case 'ai': return range(n,1,20);
     case 'fan': return range(n,14,90);
     case 'coil': return range(n,0,1);
-    case 'led': return range(n,0,2);
     case 'max': return n===2;
     default: return false;
   }
@@ -88,6 +88,11 @@ function frame(cmd,...payload){
   return Uint8Array.of(241,...body,sum8(body));
 }
 const fanByte = n=>Math.max(36,Math.min(230,Math.round(n*2.55+1e-8)));
+function lightsOff(d){
+  if(!range(d.led,1,2)||!Array.isArray(d.colors)||d.colors.length!==12)return null;
+  const args=[0,d.brightness,d.speed,...d.colors];
+  return args.every(v=>range(v,0,255))?args:null;
+}
 function decoder(){
   let buf=[];
   return view=>{
@@ -142,12 +147,13 @@ let message='先斷開其他控制端，再選擇自己嘅 F9 Pro。';
 function state(){
   const s=active;
   return {connected:!!s, busy:!!s?.busy, data:s?.d||{}, message,
-    fresh:!!s && Date.now()-s.time<6500, demo:!!s?.demo, curve:s?.curve||null};
+    fresh:!!s && Date.now()-s.time<6500, demo:!!s?.demo, curve:s?.curve||null,waiting:s?.waiting||null};
 }
 function closeSession(s,msg){
   if(s!==active)return;
   active=null;
   s.curve=null;
+  s.waiting=null;
   message=msg;
   clearInterval(s.clock);
   s.notify?.removeEventListener('characteristicvaluechanged',s.onData);
@@ -229,8 +235,13 @@ async function setValue(s,cmd,args,expect){
   if(s.demo)Object.assign(s.d,expect);
   else{
     await write(s,cmd,...args);
-    await read(s,cmd===8?8:6);
-    if(Object.keys(expect).some(k=>s.d[k]!==expect[k]))throw Error('回報值與設定唔一致');
+    const key=Object.keys(expect);
+    for(let i=0;i<3;i++){
+      if(i)await wait(300);
+      await read(s,cmd===8?8:6);
+      if(key.every(k=>s.d[k]===expect[k]))return;
+    }
+    throw Error('裝置回報唔一致 '+key.map(k=>k+' '+s.d[k]+'（要求 '+expect[k]+'）').join('、'));
   }
 }
 async function act(a,automatic=false){
@@ -242,21 +253,33 @@ async function act(a,automatic=false){
   const timer=setTimeout(()=>closeSession(s,'通訊逾時。最後設定未確認，請重新連線。'),12500);
   try{
     if(op==='read'){
-      for(const id of [6,8,10])await read(s,id);
+      await read(s,6);
+      const off=lightsOff(d);
+      if(off)await setValue(s,5,off,{led:0});
+      if(d.led!==0)throw Error('燈效狀態未確認');
+      for(const id of [8,10])await read(s,id);
       message='已讀取裝置設定。';return true;
     }
-    if(!state().fresh || !s.count[134] || !range(d.target,1,20))throw Error('請先取得最新設定及溫度');
-    if(op==='curve' && (d.cold<=n || d.hot>=p[3][0]+5))throw Error('目前讀數已達退出界線');
+    if(!state().fresh || !s.count[134])throw Error('請先取得最新設定及溫度');
+    if(['ai','fan','max','curve'].includes(op))s.waiting=null;
+    if(op==='curve' && d.hot>=p[3][0]+5)throw Error('熱端 '+d.hot+'°C 已達退出界線 '+(p[3][0]+5)+'°C');
+    if(op==='curve' && d.cold<=n){
+      s.curve=null;
+      if(d.mode!==0||d.target!==20)await setValue(s,3,[0,20],{mode:0,target:20});
+      if(active!==s||globalThis.document?.hidden)throw Error('控制頁已離開前景');
+      s.waiting={floor:n,points:p,threshold:n+2,seen:s.time,warm:0};
+      message='曲線已排定，先用 AI 20°C 等冷面回暖。';return true;
+    }
+    if((op==='max'||(['fan','curve'].includes(op)&&d.mode!==1))&&!range(d.target,1,20))throw Error('請重新讀取目標溫度');
     if(['ai','fan','curve','max'].includes(op) && !automatic)s.curve=null;
     if(op==='ai')await setValue(s,3,[0,n],{mode:0,target:n});
     if(op==='max')await setValue(s,3,[2,d.target],{mode:2});
     if(op==='coil')await setValue(s,4,[n],{coil:n});
-    if(op==='led')await setValue(s,5,[n,d.brightness,d.speed,...d.colors],{led:n});
     if(op==='fan'||op==='curve'){
       if(op==='curve')restoreOnFailure=true;
       if(d.mode!==1)await setValue(s,3,[1,d.target],{mode:1});
       if(active!==s||!state().fresh || d.mode!==1)throw Error('未能確認自訂風量模式');
-      if(op==='curve' && (d.cold<=n || d.hot>=p[3][0]+5))throw Error('已到達退出界線');
+      if(op==='curve' && (d.cold<=n || d.hot>=p[3][0]+5))throw Error('切換時已達界線，冷面 '+d.cold+'°C、熱端 '+d.hot+'°C');
       const fan=op==='curve'?interpolate(p,d.hot):n;
       await setValue(s,8,[fanByte(fan)],{fan});
       if(op==='curve'){
@@ -271,6 +294,7 @@ async function act(a,automatic=false){
   }catch(e){
     if(s===active){
       s.curve=null;
+      s.waiting=null;
       message=e.message+'。操作未確認，請重讀或用機身切回 AI。';
       if(restoreOnFailure && op!=='ai' && d.mode===1 && s.count[134]){
         try{
@@ -284,6 +308,7 @@ async function act(a,automatic=false){
 }
 async function stopCurve(reason){
   const s=active;
+  if(s?.waiting){s.waiting=null;message=reason+'，已取消等候。';return}
   if(!s?.curve)return;
   s.curve=null;
   for(let i=0;i<25 && s.busy;i++)await wait(100);
@@ -300,8 +325,19 @@ async function stopCurve(reason){
 }
 function tick(){
   const s=active;
-  if(!s?.curve || s.busy)return;
+  if(!s||s.busy||(!s.curve&&!s.waiting))return;
   if(!state().fresh)return stopCurve('讀數過期');
+  if(globalThis.document?.hidden)return stopCurve('控制頁轉到背景');
+  if(s.waiting){
+    const w=s.waiting;
+    if(s.d.mode!==0||s.d.target!==20)return stopCurve('偵測到模式或目標改動');
+    if(s.d.hot>=w.points[3][0]+5)return stopCurve('熱端達到退出界線');
+    if(w.seen===s.time)return;
+    w.seen=s.time;
+    w.warm=s.d.cold>=w.threshold?w.warm+1:0;
+    if(w.warm>=2)return act(['curve',w.floor,w.points]);
+    return;
+  }
   const next=nextStep(s.curve,s.d,Date.now());
   if(!next)return;
   if(next[0]==='cancel'){s.curve=null;message='偵測到模式改動，曲線已停。';return}
@@ -364,18 +400,34 @@ function render(){
   draw(p,s.fresh?d.hot:null);
   el('prediction').textContent=!valid?'請按次序輸入遞增溫度（20–75°C）同持平或遞增風量（14–90%）。':
     '熱端到 '+(p[3][0]+5)+'°C 退出。'+(s.fresh?'目前曲線預覽 '+interpolate(p,d.hot)+'%。':'');
-  el('running').textContent=s.curve?'運行中 · 冷面界線 '+s.curve.floor+'°C · '+s.curve.points.map(x=>x.join('°/')+'%').join('、'):'未啟用曲線';
+  const w=s.waiting;
+  const cold=+el('floor').value;
+  if(s.fresh&&valid&&d.cold<=cold)el('prediction').textContent+=' 冷面 '+d.cold+'°C，套用後會先等到 '+(cold+2)+'°C。';
+  if(!s.connected)el('confirmCurve').hidden=true;
+  el('acceptCurve').disabled=!ready||!valid;
+  el('running').textContent=s.busy?'正在核對裝置回報…':w?
+    '已排定 · AI 20°C · 冷面 '+d.cold+'°C，連續兩次達 '+w.threshold+'°C 就啟動。撳「返回 AI 20°C」取消。':
+    s.curve?'運行中 · 回報 '+d.fan+'% · '+d.rpm+' RPM · 冷面界線 '+s.curve.floor+'°C · '+s.curve.points.map(x=>x.join('°/')+'%').join('、'):
+    !s.connected?'請先連接或試用模擬。':!s.fresh?'等候最新溫度。'+s.message:'曲線未運行 · '+s.message;
   document.querySelectorAll('[data-op]').forEach(btn=>{
     const op=btn.dataset.op;
     btn.disabled=op==='read'?!s.connected||s.busy:!ready||op==='curve'&&!valid;
-    if(['coil','led'].includes(op))btn.setAttribute('aria-pressed',String(s.fresh&&d[op]===Number(btn.dataset.n)));
+    if(op==='coil')btn.setAttribute('aria-pressed',String(s.fresh&&d[op]===Number(btn.dataset.n)));
   });
 }
+el('cancelCurve').onclick=()=>{el('confirmCurve').hidden=true};
+el('acceptCurve').onclick=async()=>{
+  const a=['curve',+el('floor').value,points()];
+  if(!allowed(a))return;
+  el('confirmCurve').hidden=true;
+  const job=act(a);render();await job;render();
+};
 document.querySelectorAll('[data-op]').forEach(btn=>btn.onclick=async()=>{
   const op=btn.dataset.op;
+  el('confirmCurve').hidden=op!=='curve';
+  if(op==='curve'){el('confirmCurve').scrollIntoView({block:'nearest'});return}
   if(op==='max'&&!confirm('MAX 會加強製冷，長開可能影響壽命。要切換嗎？'))return;
-  if(op==='curve'&&!confirm('會轉到自訂風量，AI 恆溫會停用。請保持控制端喺前景，離開前切回 AI。要啟用嗎？'))return;
-  const a=op==='read'?[op]:op==='curve'?[op,+el('floor').value,points()]:
+  const a=op==='read'?[op]:
     [op,Number(btn.dataset.n??el(op==='ai'?'target':'fan').value)];
   if(allowed(a))await act(a);
   render();
